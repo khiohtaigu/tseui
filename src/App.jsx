@@ -98,7 +98,7 @@ const SeatingChartApp = () => {
     return () => unsub();
   }, []);
 
-  // --- 防止崩潰：賓果選號自動校正邏輯 ---
+  // --- 關鍵修正：賓果號碼動態校正與防崩潰邏輯 ---
   useEffect(() => {
     if (!isBingoMode) return;
     
@@ -107,13 +107,14 @@ const SeatingChartApp = () => {
     
     students.forEach(s => {
       if (s.isLocked) {
+        // 如果學生被鎖定，他的號碼必須為 0
         if (nextPicks[s.id] !== 0) { nextPicks[s.id] = 0; hasChanged = true; }
       } else {
+        // 如果學生選的號碼大於目前參加人數(因有人被鎖定而減少)，則清除該號碼以防空位
         if (nextPicks[s.id] > participantsCount) { delete nextPicks[s.id]; hasChanged = true; }
       }
     });
 
-    // 只有在資料真正變動時才更新，防止無窮迴圈引發崩潰
     if (hasChanged && JSON.stringify(nextPicks) !== JSON.stringify(studentBingoPicks)) {
       setStudentBingoPicks(nextPicks);
     }
@@ -137,6 +138,7 @@ const SeatingChartApp = () => {
 
   const showToast = (m) => { setToast(m); setTimeout(() => setToast(null), 2500); };
 
+  // 距離檢查
   const checkConflict = (idx, sid, currentAssignments) => {
     if (!sid || constraints.length === 0) return false;
     const forbidden = constraints.filter(c => c.a === sid || c.b === sid).map(c => (c.a === sid ? c.b : c.a));
@@ -165,8 +167,11 @@ const SeatingChartApp = () => {
                 return next;
             });
         }
+        // 如果賓果模式下鎖定，立即重設該生號碼為 0，避免佔用正常號碼池
+        if (isBingoMode) setStudentBingoPicks(prev => ({...prev, [id]: 0}));
     } else {
         setAssignments(prev => prev.map(sid => sid === id ? null : sid));
+        if (isBingoMode) setStudentBingoPicks(prev => { const n = {...prev}; delete n[id]; return n; });
     }
   };
 
@@ -199,7 +204,7 @@ const SeatingChartApp = () => {
       attempts++;
     }
     setAssignments(next);
-    showToast(success ? "智慧排位完成" : "隨機排位完成");
+    showToast("隨機排位完成");
   };
 
   const initBingoMode = () => {
@@ -212,6 +217,7 @@ const SeatingChartApp = () => {
     showToast("賓果模式啟動");
   };
 
+  // 手動設置賓果：點擊賦予號碼
   const handleTeacherAssignNum = useCallback((seatIdx) => {
     if (bingoType !== 'teacher' || teacherBingoStep !== 'assigning') return;
     const occupant = students.find(st => st.id === assignments[seatIdx]);
@@ -225,7 +231,7 @@ const SeatingChartApp = () => {
             let n = 1;
             while (used.has(n)) n++;
             if (n <= participantsCount) nextMap[seatIdx] = n;
-            else showToast("號碼已分配完畢");
+            else showToast("號碼已全部分配完畢");
         }
         return nextMap;
     });
@@ -234,11 +240,14 @@ const SeatingChartApp = () => {
   const revealBingo = () => {
     const studentPicksCount = Object.values(studentBingoPicks).filter(v => v !== 0 && v !== "").length;
     if (studentPicksCount < participantsCount) return showToast("還有學生未選號碼");
+
     const nextAssignments = Array(totalGridCells).fill(null);
+    // 1. 鎖定生固定
     assignments.forEach((sid, idx) => {
         const s = students.find(st => st.id === sid);
         if (s && s.isLocked) nextAssignments[idx] = sid;
     });
+    // 2. 賓果者入座
     participants.forEach(p => {
         const myPick = Number(studentBingoPicks[p.id]);
         const targetIdxStr = Object.keys(bingoMapping).find(idx => Number(bingoMapping[idx]) === myPick);
@@ -252,7 +261,6 @@ const SeatingChartApp = () => {
     showToast("賓果開獎成功！");
   };
 
-  // --- 修復後的補齊未選號功能 ---
   const handleAutoFillPicks = () => {
     const nextPicks = { ...studentBingoPicks };
     const usedNums = new Set(Object.values(nextPicks).map(Number).filter(n => n > 0));
@@ -305,7 +313,7 @@ const SeatingChartApp = () => {
       const h2c = await loadHtml2Canvas();
       await new Promise(r => setTimeout(r, 600));
       const canvas = await h2c(gridContainerRef.current, {
-        scale: 2.5, useCORS: true, backgroundColor: '#ffffff',
+        scale: 3, useCORS: true, backgroundColor: '#ffffff',
         onclone: (clonedDoc) => {
           const area = clonedDoc.querySelector('[data-capture-box]');
           if (area) {
@@ -401,7 +409,7 @@ const SeatingChartApp = () => {
                 <h3 className="text-lg font-black text-[#5b21b6] flex items-center gap-2"><Ticket size={20}/> 賓果模式</h3>
                 <div className="flex bg-white/50 p-1 rounded-xl border border-[#ddd6fe] gap-1">
                     <button onClick={()=>{setBingoType('computer'); setBingoMapping({}); setTeacherBingoStep('picking');}} className={`flex-1 py-1.5 rounded-lg text-[11px] font-black transition-all ${bingoType==='computer'?'bg-[#7c3aed] text-white shadow-md':'text-[#7c3ae3]'}`}>電腦隨機</button>
-                    <button onClick={()=>{setBingoType('teacher'); setBingoMapping({}); setTeacherBingoStep('assigning');}} className={`flex-1 py-1.5 rounded-lg text-[11px] font-black transition-all ${bingoType==='teacher'?'bg-[#7c3aed] text-white shadow-md':'text-[#7c3ae3]'}`}>老師賓果</button>
+                    <button onClick={()=>{setBingoType('teacher'); setBingoMapping({}); setTeacherBingoStep('assigning');}} className={`flex-1 py-1.5 rounded-lg text-[11px] font-black transition-all ${bingoType==='teacher'?'bg-[#7c3aed] text-white shadow-md':'text-[#7c3ae3]'}`}>手動設置</button>
                 </div>
                 <div className="space-y-3">
                    {bingoType === 'teacher' ? (
@@ -414,7 +422,7 @@ const SeatingChartApp = () => {
                      ) : (
                        <div className="p-3 bg-[#f5f3ff] rounded-2xl border-2 border-dashed border-[#ddd6fe] text-center">
                           <p className="text-[11px] font-black text-[#5b21b6]">號碼已隱藏，請學生選號</p>
-                          <button onClick={()=>setTeacherBingoStep('assigning')} className="mt-2 text-[10px] font-bold text-[#7c3aed] underline transition-all">重新佈置位置</button>
+                          <button onClick={()=>setTeacherBingoStep('assigning')} className="mt-2 text-[10px] font-bold text-[#7c3aed] underline transition-all">重新佈置號碼位置</button>
                        </div>
                      )
                    ) : (
@@ -427,16 +435,28 @@ const SeatingChartApp = () => {
                            const numbers = shuffleArray(Array.from({length: participantsCount}, (_, i) => i + 1));
                            const newMap = {}; finalSeats.forEach((seatIdx, i) => { newMap[seatIdx] = numbers[i]; });
                            setBingoMapping(newMap); showToast("電腦分配完成");
-                        }} className="w-full py-2 bg-[#7c3aed] text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 shadow-sm transition-all active:scale-95"><Shuffle size={14}/> 隨機號碼位置</button>
+                        }} className="w-full py-2 bg-[#7c3aed] text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 shadow-sm transition-all active:scale-95"><Shuffle size={14}/> 隨機分配號碼位置</button>
                      </div>
                    )}
-                   <button onClick={handleAutoFillPicks} className="w-full bg-[#7c3aed] text-white py-2.5 rounded-xl font-black text-xs shadow-lg hover:bg-[#6d28d9] transition-all active:scale-95">補齊未選號學生</button>
+                   <button onClick={handleAutoFillPicks} className="w-full bg-[#7c3aed] text-white py-2.5 rounded-xl font-black text-xs shadow-lg hover:bg-[#6d28d9] transition-all active:scale-95">補齊未選號學生號碼</button>
                 </div>
             </div>
           )}
 
-          <div className="border-2 border-[#e2e8f0] rounded-2xl divide-y-2 bg-white overflow-hidden max-h-[300px] overflow-y-auto mt-auto shadow-sm">
-              <div className="bg-[#f8fafc] px-3 py-2 text-[10px] font-black text-[#94a3b8] uppercase flex justify-between tracking-widest tracking-tighter"><span>學生清單</span><span>{students.filter(s=>s.isLocked).length} 位已保留</span></div>
+          <div className="border-2 border-[#e2e8f0] rounded-2xl divide-y-2 bg-white overflow-hidden max-h-[400px] overflow-y-auto mt-auto shadow-sm">
+              <div className="bg-[#f8fafc] px-3 py-2 border-b border-[#f1f5f9]">
+                  <div className="text-[10px] font-black text-[#94a3b8] uppercase flex justify-between mb-1">
+                      <span>學生名單 (鎖定者置頂)</span>
+                      <span>{students.filter(s=>s.isLocked).length} 位已固定</span>
+                  </div>
+                  {isBingoMode && (
+                    <div className="bg-[#fff1f2] border border-[#fecaca] p-2 rounded-lg flex items-start gap-1.5 animate-pulse">
+                        <AlertTriangle size={12} className="text-[#e11d48] mt-0.5 shrink-0"/>
+                        <p className="text-[9px] font-bold text-[#e11d48] leading-tight">請先點擊鎖頭固定保留位學生，再進行選號，以確保號碼與座位數量對齊。</p>
+                    </div>
+                  )}
+              </div>
+              
               {sortedStudents.map(s => {
                   const myPick = studentBingoPicks[s.id];
                   const availableOptions = Array.from({length: participantsCount}, (_, i) => i + 1).filter(n => n === myPick || !pickedNumbers.includes(n));
@@ -494,14 +514,14 @@ const SeatingChartApp = () => {
 
       <main className="flex-1 flex flex-col p-6 overflow-hidden relative bg-[#f8fafc]">
         <div className="absolute top-6 right-10 z-20 bg-white p-1 rounded-2xl flex gap-1 border border-[#e2e8f0] shadow-md font-black text-[10px] print:hidden">
-            <button onClick={()=>setViewMode('teacher')} className={`px-4 py-2 rounded-xl transition-all ${viewMode==='teacher'?'bg-[#4f46e5] text-white shadow-sm':'text-[#94a3b8]'}`}>教師視角</button>
-            <button onClick={()=>setViewMode('student')} className={`px-4 py-2 rounded-xl transition-all ${viewMode==='student'?'bg-[#4f46e5] text-white shadow-sm':'text-[#94a3b8]'}`}>學生視角</button>
+            <button onClick={()=>setViewMode('teacher')} className={`px-4 py-2 rounded-xl transition-all ${viewMode==='teacher'?'bg-[#4f46e5] text-white shadow-sm':'text-[#94a3b8] hover:text-[#64748b]'}`}>教師視角</button>
+            <button onClick={()=>setViewMode('student')} className={`px-4 py-2 rounded-xl transition-all ${viewMode==='student'?'bg-[#4f46e5] text-white shadow-sm':'text-[#94a3b8] hover:text-[#64748b]'}`}>學生視角</button>
         </div>
 
         <div ref={gridContainerRef} data-capture-box="true" className="bg-white shadow-2xl rounded-[3rem] p-10 m-auto flex flex-col border-[8px] border-white w-full h-full max-w-[95%] max-h-[95%] overflow-hidden transition-all duration-500 relative">
           <div className="text-center mb-6 shrink-0">
             <h2 className="text-4xl lg:text-5xl font-black text-[#0f172a] tracking-tighter uppercase text-center w-full">
-              {isBingoMode ? (bingoType === 'teacher' ? (teacherBingoStep === 'assigning' ? '🎲 老師賓果：請設定位置號碼 🎲' : '🎲 賓果模式：號碼已覆蓋 🎲') : '🎲 賓果模式：開獎中 🎲') : `${classInfo.year || ''} 年 ${classInfo.group || ''} 班 座位表`}
+              {isBingoMode ? (bingoType === 'teacher' ? (teacherBingoStep === 'assigning' ? '🎲 手動設置：請設定號碼位置 🎲' : '🎲 賓果模式：號碼已覆蓋 🎲') : '🎲 賓果模式：選號入座中 🎲') : `${classInfo.year || ''} 年 ${classInfo.group || ''} 班 座位表`}
             </h2>
             <div className="mt-2 text-[10px] font-black text-[#94a3b8] tracking-[0.4em] uppercase">{classInfo.date} • {viewMode === 'teacher' ? '教師面向學生' : '學生面向講台'}</div>
           </div>
@@ -563,7 +583,6 @@ const SeatingChartApp = () => {
         </div>
       </main>
 
-      {/* Reset Modal */}
       {showResetConfirm && (
         <div className="fixed inset-0 bg-[#0f172a]/60 z-[250] flex items-center justify-center p-4 backdrop-blur-sm print:hidden">
             <div className="bg-white p-8 rounded-[2.5rem] max-w-xs w-full text-center shadow-2xl animate-in zoom-in">

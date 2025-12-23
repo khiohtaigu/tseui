@@ -7,9 +7,9 @@ import {
 // Firebase Imports
 import { initializeApp, getApps } from 'firebase/app';
 import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
-import { getFirestore, doc, setDoc, updateDoc, increment, onSnapshot } from 'firebase/firestore';
+import { getFirestore, doc, setDoc, increment, onSnapshot } from 'firebase/firestore';
 
-// --- 您提供的新 Firebase 配置 ---
+// --- Firebase 配置 ---
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
@@ -20,7 +20,6 @@ const firebaseConfig = {
   measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID
 };
 
-// 初始化 Firebase
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
 const auth = getAuth(app);
 const db = getFirestore(app);
@@ -72,7 +71,8 @@ const SeatingChartApp = () => {
 
   const gridContainerRef = useRef(null);
   const totalGridCells = useMemo(() => gridSize.rows * gridSize.cols, [gridSize]);
-  const participantsCount = useMemo(() => students.filter(s => !s.isLocked).length, [students]);
+  const participants = useMemo(() => students.filter(s => !s.isLocked), [students]);
+  const participantsCount = participants.length;
   const availableSeatsCount = totalGridCells - invalidSeats.length;
   const totalStudentsCount = students.length;
   const isSeatShortage = availableSeatsCount < totalStudentsCount;
@@ -85,9 +85,9 @@ const SeatingChartApp = () => {
     return Object.values(studentBingoPicks).filter(v => v !== undefined && v !== 0 && v !== "");
   }, [studentBingoPicks]);
 
-  // --- 訪客計數與匿名登入 ---
+  // --- 訪客計數與登入 ---
   useEffect(() => {
-    signInAnonymously(auth).catch(err => console.error("登入失敗", err));
+    signInAnonymously(auth).catch(err => console.error("Firebase Login Error", err));
     onAuthStateChanged(auth, (u) => setUser(u));
 
     const statsRef = doc(db, 'stats', 'visitor_tracker');
@@ -98,11 +98,13 @@ const SeatingChartApp = () => {
     return () => unsub();
   }, []);
 
-  // 賓果選號自動校正 (防止無窮迴圈)
+  // --- 防止崩潰：賓果選號自動校正邏輯 ---
   useEffect(() => {
     if (!isBingoMode) return;
+    
     const nextPicks = { ...studentBingoPicks };
     let hasChanged = false;
+    
     students.forEach(s => {
       if (s.isLocked) {
         if (nextPicks[s.id] !== 0) { nextPicks[s.id] = 0; hasChanged = true; }
@@ -110,8 +112,12 @@ const SeatingChartApp = () => {
         if (nextPicks[s.id] > participantsCount) { delete nextPicks[s.id]; hasChanged = true; }
       }
     });
-    if (hasChanged) setStudentBingoPicks(nextPicks);
-  }, [participantsCount, isBingoMode, students.length]);
+
+    // 只有在資料真正變動時才更新，防止無窮迴圈引發崩潰
+    if (hasChanged && JSON.stringify(nextPicks) !== JSON.stringify(studentBingoPicks)) {
+      setStudentBingoPicks(nextPicks);
+    }
+  }, [participantsCount, isBingoMode, students]);
 
   useEffect(() => {
     const local = localStorage.getItem('seating_v18_data');
@@ -131,7 +137,6 @@ const SeatingChartApp = () => {
 
   const showToast = (m) => { setToast(m); setTimeout(() => setToast(null), 2500); };
 
-  // 距離檢查邏輯
   const checkConflict = (idx, sid, currentAssignments) => {
     if (!sid || constraints.length === 0) return false;
     const forbidden = constraints.filter(c => c.a === sid || c.b === sid).map(c => (c.a === sid ? c.b : c.a));
@@ -227,14 +232,14 @@ const SeatingChartApp = () => {
   }, [bingoType, teacherBingoStep, assignments, students, participantsCount, invalidSeats]);
 
   const revealBingo = () => {
-    const picks = Object.values(studentBingoPicks).filter(v => v !== 0 && v !== "");
-    if (picks.length < participantsCount) return showToast("還有學生未選號碼");
+    const studentPicksCount = Object.values(studentBingoPicks).filter(v => v !== 0 && v !== "").length;
+    if (studentPicksCount < participantsCount) return showToast("還有學生未選號碼");
     const nextAssignments = Array(totalGridCells).fill(null);
     assignments.forEach((sid, idx) => {
         const s = students.find(st => st.id === sid);
         if (s && s.isLocked) nextAssignments[idx] = sid;
     });
-    students.filter(s => !s.isLocked).forEach(p => {
+    participants.forEach(p => {
         const myPick = Number(studentBingoPicks[p.id]);
         const targetIdxStr = Object.keys(bingoMapping).find(idx => Number(bingoMapping[idx]) === myPick);
         if (targetIdxStr !== undefined) {
@@ -247,6 +252,51 @@ const SeatingChartApp = () => {
     showToast("賓果開獎成功！");
   };
 
+  // --- 修復後的補齊未選號功能 ---
+  const handleAutoFillPicks = () => {
+    const nextPicks = { ...studentBingoPicks };
+    const usedNums = new Set(Object.values(nextPicks).map(Number).filter(n => n > 0));
+    const availablePool = [];
+    for (let i = 1; i <= participantsCount; i++) {
+        if (!usedNums.has(i)) availablePool.push(i);
+    }
+    const shuffledPool = shuffleArray(availablePool);
+    let fillCount = 0;
+    participants.forEach(s => {
+        if (!nextPicks[s.id] || nextPicks[s.id] === 0) {
+            if (shuffledPool.length > 0) {
+                nextPicks[s.id] = shuffledPool.shift();
+                fillCount++;
+            }
+        }
+    });
+    setStudentBingoPicks(nextPicks);
+    showToast(`已補齊 ${fillCount} 位學生的選號`);
+  };
+
+  const clearBingoData = () => {
+    setBingoMapping({});
+    setStudentBingoPicks({});
+    setTeacherBingoStep('assigning');
+    showToast("號碼設定已清除");
+  };
+
+  const clearCurrentSeats = () => {
+    setAssignments(Array(totalGridCells).fill(null));
+    setStudents(prev => prev.map(s => ({ ...s, isLocked: false })));
+    setStudentBingoPicks({});
+    showToast("座位與保留狀態已清空");
+  };
+
+  const handleResetEverything = () => {
+    setAssignments(Array(totalGridCells).fill(null));
+    setStudents(prev => prev.map(s => ({ ...s, isLocked: false })));
+    setStudentBingoPicks({});
+    setBingoMapping({});
+    setShowResetConfirm(false);
+    showToast("狀態已全面重置");
+  };
+
   const handleDownload = async () => {
     if (!gridContainerRef.current) return;
     setIsDownloading(true);
@@ -255,7 +305,7 @@ const SeatingChartApp = () => {
       const h2c = await loadHtml2Canvas();
       await new Promise(r => setTimeout(r, 600));
       const canvas = await h2c(gridContainerRef.current, {
-        scale: 3, useCORS: true, backgroundColor: '#ffffff',
+        scale: 2.5, useCORS: true, backgroundColor: '#ffffff',
         onclone: (clonedDoc) => {
           const area = clonedDoc.querySelector('[data-capture-box]');
           if (area) {
@@ -309,13 +359,13 @@ const SeatingChartApp = () => {
               </div>
 
               <div className="grid grid-cols-2 gap-2">
-                <div className="relative group"><label className="text-[10px] font-black text-[#94a3b8] ml-1 mb-1 block uppercase">排 (直)</label><input type="number" value={gridSize.cols} onChange={e=>setGridSize({...gridSize, cols: parseInt(e.target.value)||1})} className="w-full border-2 border-[#e2e8f0] p-2.5 rounded-xl text-center font-black bg-[#fcfcfc] outline-none focus:border-[#4f46e5]"/></div>
-                <div className="relative group"><label className="text-[10px] font-black text-[#94a3b8] ml-1 mb-1 block uppercase">列 (橫)</label><input type="number" value={gridSize.rows} onChange={e=>setGridSize({...gridSize, rows: parseInt(e.target.value)||1})} className="w-full border-2 border-[#e2e8f0] p-2.5 rounded-xl text-center font-black bg-[#fcfcfc] outline-none focus:border-[#4f46e5]"/></div>
+                <div className="relative group"><label className="text-[10px] font-black text-[#94a3b8] ml-1 mb-1 block uppercase tracking-tighter">排 (直)</label><input type="number" value={gridSize.cols} onChange={e=>setGridSize({...gridSize, cols: parseInt(e.target.value)||1})} className="w-full border-2 border-[#e2e8f0] p-2.5 rounded-xl text-center font-black bg-[#fcfcfc] outline-none focus:border-[#4f46e5]"/></div>
+                <div className="relative group"><label className="text-[10px] font-black text-[#94a3b8] ml-1 mb-1 block uppercase tracking-tighter">列 (橫)</label><input type="number" value={gridSize.rows} onChange={e=>setGridSize({...gridSize, rows: parseInt(e.target.value)||1})} className="w-full border-2 border-[#e2e8f0] p-2.5 rounded-xl text-center font-black bg-[#fcfcfc] outline-none focus:border-[#4f46e5]"/></div>
               </div>
 
               <section className="space-y-3 pt-2">
                 <div className="flex justify-between items-center text-[11px] font-black text-[#64748b]"><span>名單管理</span><button onClick={()=>setIsEditLayoutMode(!isEditLayoutMode)} className={`px-2 py-1 rounded text-[10px] transition-all ${isEditLayoutMode?'bg-[#ef4444] text-white border-[#ef4444] shadow-inner animate-pulse':'bg-white text-[#64748b] border-[#e2e8f0]'}`}>{isEditLayoutMode?'停止編輯':'編輯座位格式'}</button></div>
-                <textarea value={rawNames} onChange={e=>setRawNames(e.target.value)} className="w-full h-24 border-2 border-[#e2e8f0] p-3 rounded-xl text-xs font-bold resize-none focus:border-[#4f46e5] outline-none bg-[#fcfcfc]" placeholder="貼上姓名..."/>
+                <textarea value={rawNames} onChange={e=>setRawNames(e.target.value)} className="w-full h-24 border-2 border-[#e2e8f0] p-3 rounded-xl text-xs font-bold resize-none focus:border-[#4f46e5] outline-none bg-[#fcfcfc]" placeholder="輸入姓名 (換行隔開)..."/>
                 <button onClick={handleProcessNames} className="w-full bg-[#1e293b] text-white py-2.5 rounded-2xl font-black text-sm flex items-center justify-center gap-2 hover:bg-black transition-all shadow-md"><Save size={16}/> 更新名單</button>
               </section>
 
@@ -359,12 +409,12 @@ const SeatingChartApp = () => {
                        <div className="p-3 bg-white rounded-2xl border-2 border-[#7c3aed] space-y-2">
                           <p className="text-[11px] font-black text-[#7c3aed] flex items-center gap-1"><MousePointer2 size={12}/> 點按右側空格設定號碼</p>
                           <div className="flex justify-between items-center"><span className="text-xs font-bold text-slate-400">已設：{Object.keys(bingoMapping).length} / {participantsCount}</span></div>
-                          <button onClick={()=>{if(Object.keys(bingoMapping).length < participantsCount) return showToast(`還差 ${participantsCount - Object.keys(bingoMapping).length} 個號碼`); setTeacherBingoStep('picking');}} className="w-full py-2 bg-[#7c3aed] text-white rounded-xl text-xs font-black shadow-md flex items-center justify-center gap-2 active:scale-95"><Check size={14}/> 設定完成，開始蓋牌</button>
+                          <button onClick={()=>{if(Object.keys(bingoMapping).length < participantsCount) return showToast(`還差 ${participantsCount - Object.keys(bingoMapping).length} 個號碼`); setTeacherBingoStep('picking');}} className="w-full py-2 bg-[#7c3aed] text-white rounded-xl text-xs font-black shadow-md flex items-center justify-center gap-2 transition-all active:scale-95"><Check size={14}/> 設定完成，開始蓋牌</button>
                        </div>
                      ) : (
                        <div className="p-3 bg-[#f5f3ff] rounded-2xl border-2 border-dashed border-[#ddd6fe] text-center">
-                          <p className="text-[11px] font-black text-[#5b21b6]">號碼已覆蓋，請學生選號</p>
-                          <button onClick={()=>setTeacherBingoStep('assigning')} className="mt-2 text-[10px] font-bold text-[#7c3aed] underline transition-all">重新佈置號碼位置</button>
+                          <p className="text-[11px] font-black text-[#5b21b6]">號碼已隱藏，請學生選號</p>
+                          <button onClick={()=>setTeacherBingoStep('assigning')} className="mt-2 text-[10px] font-bold text-[#7c3aed] underline transition-all">重新佈置位置</button>
                        </div>
                      )
                    ) : (
@@ -377,24 +427,16 @@ const SeatingChartApp = () => {
                            const numbers = shuffleArray(Array.from({length: participantsCount}, (_, i) => i + 1));
                            const newMap = {}; finalSeats.forEach((seatIdx, i) => { newMap[seatIdx] = numbers[i]; });
                            setBingoMapping(newMap); showToast("電腦分配完成");
-                        }} className="w-full py-2 bg-[#7c3aed] text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 transition-all active:scale-95"><Shuffle size={14}/> 隨機分配位置</button>
+                        }} className="w-full py-2 bg-[#7c3aed] text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 shadow-sm transition-all active:scale-95"><Shuffle size={14}/> 隨機號碼位置</button>
                      </div>
                    )}
-                   <button onClick={()=>{
-                      const nextPicks = { ...studentBingoPicks };
-                      const usedNums = new Set(Object.values(nextPicks).map(Number));
-                      const availNums = []; for (let i = 1; i <= participantsCount; i++) { if (!usedNums.has(i)) availNums.push(i); }
-                      const shuffledPool = shuffleArray(availNums); let pIdx = 0;
-                      participants.filter(s => !nextPicks[s.id]).forEach(s => { if (pIdx < shuffledPool.length) nextPicks[s.id] = shuffledPool[pIdx++]; });
-                      setStudentBingoPicks(nextPicks);
-                      showToast("號碼補齊完成");
-                   }} className="w-full bg-[#7c3aed] text-white py-2.5 rounded-xl font-black text-xs shadow-lg hover:bg-[#6d28d9] transition-all active:scale-95">補齊未選號學生號碼</button>
+                   <button onClick={handleAutoFillPicks} className="w-full bg-[#7c3aed] text-white py-2.5 rounded-xl font-black text-xs shadow-lg hover:bg-[#6d28d9] transition-all active:scale-95">補齊未選號學生</button>
                 </div>
             </div>
           )}
 
           <div className="border-2 border-[#e2e8f0] rounded-2xl divide-y-2 bg-white overflow-hidden max-h-[300px] overflow-y-auto mt-auto shadow-sm">
-              <div className="bg-[#f8fafc] px-3 py-2 text-[10px] font-black text-[#94a3b8] uppercase flex justify-between tracking-widest tracking-tighter"><span>學生清單</span><span>{students.filter(s=>s.isLocked).length} 已保留</span></div>
+              <div className="bg-[#f8fafc] px-3 py-2 text-[10px] font-black text-[#94a3b8] uppercase flex justify-between tracking-widest tracking-tighter"><span>學生清單</span><span>{students.filter(s=>s.isLocked).length} 位已保留</span></div>
               {sortedStudents.map(s => {
                   const myPick = studentBingoPicks[s.id];
                   const availableOptions = Array.from({length: participantsCount}, (_, i) => i + 1).filter(n => n === myPick || !pickedNumbers.includes(n));
@@ -497,7 +539,7 @@ const SeatingChartApp = () => {
                       ${isBingoHidden ? 'bg-[#7c3aed] border-[#5b21b6] shadow-lg scale-[1.05]' : ''}
                       ${s?.isLocked ? 'ring-[4px] ring-[#f59e0b] border-[#f59e0b] z-10' : ''}
                       ${hasConflict ? 'border-[#ef4444] bg-[#fef2f2] animate-pulse ring-4 ring-[#fee2e2] z-20' : ''}
-                      ${isEditLayoutMode ? 'cursor-pointer hover:border-[#ef4444]' : (s ? 'cursor-grab active:cursor-grabbing' : 'cursor-default')}`}
+                      ${isEditLayoutMode ? 'cursor-pointer hover:border-[#ef4444]' : (s && !isBingoMode ? 'cursor-grab active:cursor-grabbing' : 'cursor-default')}`}
                   >
                     {isInvalid ? <Ban className="text-[#94a3b8]" size={20}/> : 
                      isTeacherAssigning && luckyNum && !s ? (
